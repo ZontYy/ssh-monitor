@@ -150,7 +150,7 @@ def clean(text, limit=60):
 
 def send(webhook, content, attachment=None, ping=False):
     payload = {"content": content[:2000],
-               "allowed_mentions": {"parse": ["everyone"] if ping else []}}
+               "allowed_mentions": {"parse": [], "roles": [os.getenv("DISCORD_ROLE_ID", "")] if ping else []}}
     for attempt in range(3):
         try:
             if attachment:
@@ -339,7 +339,7 @@ def deliver(cfg, state):
     while state.get("pending"):
         a = state["pending"][0]
         country = countries([a["ip"]], cfg["geoip"]).get(a["ip"], "unknown")
-        message = (f"@everyone 🚨 **CRITICAL ALERT: SSH login from unknown IP**\n"
+        message = (f"<@&{os.getenv('DISCORD_ROLE_ID', '')}>\n🚨 **CRITICAL ALERT: SSH login from unknown IP**\n"
                    f"Server: `{clean(cfg['server'])}`\nIP: `{clean(a['ip'])}` ({country})\n"
                    f"User: `{clean(a['user'])}`\nMethod: `{clean(a['method'])}`\n"
                    f"Time: {a['time']}")
