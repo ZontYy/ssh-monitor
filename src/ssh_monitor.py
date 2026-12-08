@@ -38,10 +38,19 @@ OTHER = (
     ("blocked", re.compile(r"^User (?P<user>.*) from (?P<ip>\S+) not allowed because .*$")),
     ("preauth", re.compile(
         r"^Connection (?:closed|reset) by (?:(?:authenticating|invalid) user (?P<user>.*) )?"
-        r"(?P<ip>\S+) port \d+ \[preauth\]$")),
+        r"(?P<ip>\S+) port \d+(?: \[preauth\])?$")),
     ("preauth", re.compile(
         r"^(?:Did not receive identification string|Bad protocol version identification .*?) "
         r"from (?P<ip>\S+)(?: port \d+)?$")),
+    ("preauth", re.compile(
+        r"^(?:Disconnected from|Disconnecting)(?: (?:authenticating|invalid) user (?P<user>.*))? "
+        r"(?P<ip>\S+) port \d+(?::.*)? \[preauth\]$")),
+    # The IP comes first here; the text after it can be client-controlled.
+    ("preauth", re.compile(
+        r"^(?:Unable to negotiate with|banner exchange: Connection from|"
+        r"Timeout before authentication for) (?P<ip>\S+) port \d+")),
+    ("preauth", re.compile(
+        r"^Received disconnect from (?P<ip>\S+) port \d+:.*\[preauth\]$")),
 )
 RESULTS = {"Accepted": "accepted", "Failed": "denied", "Partial": "partial"}
 
@@ -126,7 +135,7 @@ def parse_line(line, now=None):
     message, count = header["msg"].strip(), 1
     if repeated := REPEATED.match(message):
         count, message = int(repeated[1]), repeated[2]
-    message = message.removeprefix("error: ")
+    message = message.removeprefix("error: ").removeprefix("fatal: ")
 
     if match := AUTH.match(message):
         kind, method = RESULTS[match["result"]], match["method"]
@@ -137,7 +146,8 @@ def parse_line(line, now=None):
                 break
         else:
             return []
-    event = {"time": stamp, "ip": match["ip"], "kind": kind,
+    port = re.search(rf"{re.escape(match['ip'])} port (\d+)", message)
+    event = {"port": port[1] if port else None, "time": stamp, "ip": match["ip"], "kind": kind,
              "method": method, "user": match.groupdict().get("user")}
     return [event] * count
 
@@ -219,43 +229,57 @@ def read_events(log, since, until):
 
 
 def aggregate(events):
-    stats = {}
+    stats, connections = {}, {}
     for event in events:
         entry = stats.setdefault(
             event["ip"], {"totals": Counter(), "methods": {}, "users": {}})
-        entry["totals"][event["kind"]] += 1
+        # Group log lines by connection (source port) so each one counts once.
+        seen = connections.setdefault(event["ip"], {"all": set(), "ok": set(), "pre": set()})
+        # Lines without a port can't be grouped, so each counts separately.
+        key = event["port"] or object()
+        seen["all"].add(key)
+        if event["kind"] == "accepted":
+            seen["ok"].add(key)
+        if event["kind"] == "preauth":
+            seen["pre"].add(key)
+        else:
+            entry["totals"][event["kind"]] += 1
         if event["method"]:
             entry["methods"].setdefault(event["method"], Counter())[event["kind"]] += 1
         if event["user"]:
             entry["users"][clean(event["user"])] = None
+    for ip, seen in connections.items():
+        stats[ip]["totals"]["failed_conn"] = len(seen["all"] - seen["ok"])
+        stats[ip]["totals"]["preauth"] = len(seen["pre"] - seen["ok"])
     return stats
 
 
 def build_report(stats, cfg, since, until):
     """Return (summary, details), or None if no IP reaches the threshold."""
     flagged = sorted(
-        (ip for ip, s in stats.items() if s["totals"]["denied"] >= cfg["threshold"]),
-        key=lambda ip: stats[ip]["totals"]["denied"], reverse=True)
+        (ip for ip, s in stats.items() if s["totals"]["failed_conn"] >= cfg["threshold"]),
+        key=lambda ip: stats[ip]["totals"]["failed_conn"], reverse=True)
     if not flagged:
         return None
     located = countries(flagged, cfg["geoip"])
     total = sum((s["totals"] for s in stats.values()), Counter())
 
     def counts(t):
-        return (f"Attempts: {t['accepted'] + t['denied']} | Accepted: {t['accepted']} | "
+        return (f"Failed connections: {t['failed_conn']}\n"
+                f"Auth attempts: {t['accepted'] + t['denied']} | Accepted: {t['accepted']} | "
                 f"Denied: {t['denied']} | Partial: {t['partial']}\n"
                 f"Invalid user: {t['invalid_user']} | Blocked by policy: {t['blocked']} | "
                 f"Preauth disconnects: {t['preauth']}")
 
     period = f"{since:%Y-%m-%d %H:%M} to {until:%Y-%m-%d %H:%M}"
     top = "\n".join(
-        f"• `{ip}` ({located.get(ip, 'unknown')}): {stats[ip]['totals']['denied']} denied"
+        f"• `{ip}` ({located.get(ip, 'unknown')}): {stats[ip]['totals']['failed_conn']} failed connections"
         for ip in flagged[:10])
     summary = (f"📊 **SSH daily report: {clean(cfg['server'])}**\n{period}\n"
-               f"{len(flagged)} IP(s) with {cfg['threshold']}+ denied logins\n{top}\n"
+               f"{len(flagged)} IP(s) with {cfg['threshold']}+ failed connections\n{top}\n"
                + ("(more in the attached file)" if len(flagged) > 10 else ""))
 
-    lines = [f"SSH report, {period}", f"Threshold: {cfg['threshold']} denied logins", ""]
+    lines = [f"SSH report, {period}", f"Threshold: {cfg['threshold']} failed connections", ""]
     for ip in flagged:
         s = stats[ip]
         known = "yes" if is_allowed(ip, cfg["allowed"]) else "NO"
