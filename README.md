@@ -79,7 +79,7 @@ The application is divided into several functional components.
 
 ### Software requirements
 
-- Python 3.8 or newer.
+- Python 3.9 or newer.
 - Linux system with SSH authentication logging.
 - Access to the SSH authentication log.
 - Discord webhook.
