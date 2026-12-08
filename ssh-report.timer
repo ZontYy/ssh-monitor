@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the SSH report at 23:59
+
+[Timer]
+OnCalendar=*-*-* 23:59:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=SSH daily report to Discord
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sshmon
+SupplementaryGroups=adm
+ExecStart=/usr/bin/python3 /opt/ssh-monitor/ssh_monitor.py report

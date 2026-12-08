@@ -1,0 +1,1 @@
+# One IP per line. Ranges such as 192.168.1.0/24 also work.
