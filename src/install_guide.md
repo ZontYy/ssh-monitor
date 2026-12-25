@@ -5,7 +5,7 @@
     sudo apt install python3-requests
     sudo useradd --system --user-group --groups adm --no-create-home --shell /usr/sbin/nologin sshmon
     sudo install -d /opt/ssh-monitor
-    sudo install -m 644 ssh_monitor.py allowed_ips.txt /opt/ssh-monitor/
+    sudo install -m 644 ssh_monitor.py allowed_ips.txt userlist.txt /opt/ssh-monitor/
     sudo install -m 640 -g sshmon .env.example /opt/ssh-monitor/.env
     sudo nano /opt/ssh-monitor/.env              # add your webhook URL
     sudo nano /opt/ssh-monitor/allowed_ips.txt   # add YOUR IPs first
