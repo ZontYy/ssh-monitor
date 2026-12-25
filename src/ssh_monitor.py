@@ -76,6 +76,7 @@ def config():
         "threshold": threshold,
         "log": Path(os.getenv("LOG_FILE", "/var/log/auth.log")),
         "allowed": Path(os.getenv("ALLOWED_IPS_FILE", str(BASE / "allowed_ips.txt"))),
+        "users": Path(os.getenv("USER_LIST_FILE", str(BASE / "userlist.txt"))),
         "state": Path(os.getenv("STATE_FILE", str(BASE / "state.json"))),
         "geoip": os.getenv("GEOIP", "true").lower() == "true",
         "server": os.getenv("SERVER_NAME") or socket.gethostname(),
@@ -105,6 +106,24 @@ def is_allowed(ip, path):
         except ValueError:
             print(f"WARNING: bad allow-list entry: {entry}", file=sys.stderr)
     return False
+
+
+def is_user_allowed(user, method, path):
+    """Listed users skip critical alerts, but only for public-key logins.
+
+    If password login is ever switched on for that account, it alerts again.
+    A missing file just means nobody is exempt.
+    """
+    if not user or method != "publickey":
+        return False
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        print(f"WARNING: user list could not be read: {error}", file=sys.stderr)
+        return False
+    return any(line.split("#")[0].strip() == user for line in lines)
 
 
 # ---------- parsing ----------
@@ -353,17 +372,22 @@ def poll(cfg, state):
     new, state["offset"] = read_new(log, state["offset"])
     for line in lines + new:
         for event in parse_line(line)[:1]:
-            if event["kind"] == "accepted" and not is_allowed(event["ip"], cfg["allowed"]):
-                state["pending"].append({
-                    "ip": event["ip"], "user": event["user"], "method": event["method"],
-                    "time": f"{event['time']:%Y-%m-%d %H:%M:%S}"})
+            if event["kind"] != "accepted" or is_allowed(event["ip"], cfg["allowed"]):
+                continue
+            if is_user_allowed(event["user"], event["method"], cfg["users"]):
+                print(f"No alert: {clean(event['user'])} from {clean(event['ip'])} "
+                      f"is on the user list", flush=True)
+                continue
+            state["pending"].append({
+                "ip": event["ip"], "user": event["user"], "method": event["method"],
+                "time": f"{event['time']:%Y-%m-%d %H:%M:%S}"})
 
 
 def deliver(cfg, state):
     while state.get("pending"):
         a = state["pending"][0]
         country = countries([a["ip"]], cfg["geoip"]).get(a["ip"], "unknown")
-        message = (f"<@&{os.getenv('DISCORD_ROLE_ID', '')}>\n🚨 **CRITICAL ALERT: SSH login from unknown IP**\n"
+        message = (f"<@&{os.getenv('DISCORD_ROLE_ID', '')}> 🚨 **CRITICAL ALERT: SSH login from unknown IP**\n"
                    f"Server: `{clean(cfg['server'])}`\nIP: `{clean(a['ip'])}` ({country})\n"
                    f"User: `{clean(a['user'])}`\nMethod: `{clean(a['method'])}`\n"
                    f"Time: {a['time']}")

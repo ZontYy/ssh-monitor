@@ -1,0 +1,2 @@
+# One username per line. These users get no critical alert when they log in
+# with a public key, from any IP. Passwords still alert.
